@@ -17,6 +17,11 @@ import {
 } from '@/lib/date';
 import { formatNominatimAddress } from '@/utils/address';
 import TravelOrderModal from '@/components/travel-order/TravelOrderModal';
+import { PurposeOfTravelField } from '@/components/travel-order/PurposeOfTravelField';
+import {
+  validateStep4AdditionalInfo,
+  type Step4FieldKey,
+} from '@/lib/constants/travel-order';
 
 // Dual Month Calendar Component matching Page 2 of ETAPS PDF reference
 function DualMonthCalendarPicker({
@@ -399,12 +404,32 @@ function EmployeeContent() {
   const [createForm, setCreateForm] = useState(() => getCleanFormState());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [step4MissingFields, setStep4MissingFields] = useState<Step4FieldKey[]>([]);
+
+  const updateStep4Field = (key: Step4FieldKey, value: string) => {
+    setCreateForm((prev) => ({ ...prev, [key]: value }));
+    if (step4MissingFields.includes(key)) {
+      const remaining = step4MissingFields.filter((k) => k !== key);
+      setStep4MissingFields(remaining);
+      if (remaining.length === 0 && formError) {
+        setFormError('');
+      }
+    }
+  };
+
+  const getStep4InputClass = (key: Step4FieldKey, isTextarea = false) =>
+    `w-full ${isTextarea ? 'p-2.5' : 'h-8 px-2.5'} text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${
+      step4MissingFields.includes(key)
+        ? 'border-red-400 focus:ring-red-500/20 focus:border-red-500'
+        : 'border-[#E5E5E7] focus:ring-[#1B4332]/20 focus:border-[#1B4332]'
+    }`;
 
   // Comprehensive Form Reset Function: clears all request-specific state, map state, and sets step back to 1
   const resetTravelForm = () => {
     setWizardStep(1);
     setCreateForm(getCleanFormState(sessionUser, employeeList));
     setFormError('');
+    setStep4MissingFields([]);
     setLocationSuggestions([]);
     setShowLocationDropdown(false);
     skipNextSearchRef.current = false;
@@ -450,7 +475,8 @@ function EmployeeContent() {
           if (savedDraftStr) {
             const parsed = JSON.parse(savedDraftStr);
             if (parsed && parsed.form) {
-              setCreateForm(parsed.form);
+              setCreateForm({ ...getCleanFormState(sessionUser, employeeList), ...parsed.form });
+              setStep4MissingFields([]);
               if (parsed.step) {
                 setWizardStep(parsed.step);
               }
@@ -803,9 +829,18 @@ function EmployeeContent() {
         return;
       }
       if (!createForm.purpose.trim()) {
-        setFormError('Please provide a purpose of travel.');
+        setFormError('Please select a purpose of travel or specify your purpose under Others.');
         return;
       }
+    } else if (wizardStep === 4) {
+      const validation = validateStep4AdditionalInfo(createForm);
+      if (!validation.isValid) {
+        setStep4MissingFields(validation.missingKeys);
+        setFormError(validation.errorMessage);
+        showToast('Please fill out all required fields in Additional Information before proceeding.', 'error');
+        return;
+      }
+      setStep4MissingFields([]);
     }
     setWizardStep((prev) => Math.min(prev + 1, 5));
   };
@@ -831,10 +866,19 @@ function EmployeeContent() {
       return;
     }
     if (!createForm.purpose.trim()) {
-      setFormError('Please enter the purpose of travel.');
+      setFormError('Please select a purpose of travel or specify your purpose under Others.');
       setWizardStep(3);
       return;
     }
+
+    const step4Validation = validateStep4AdditionalInfo(createForm);
+    if (!step4Validation.isValid) {
+      setStep4MissingFields(step4Validation.missingKeys);
+      setFormError(step4Validation.errorMessage);
+      setWizardStep(4);
+      return;
+    }
+    setStep4MissingFields([]);
 
     setIsSubmitting(true);
     setFormError('');
@@ -1744,19 +1788,13 @@ function EmployeeContent() {
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Purpose of Travel *
-                      </label>
-                      <textarea
-                        rows={4}
-                        required
-                        value={createForm.purpose}
-                        onChange={(e) => setCreateForm({ ...createForm, purpose: e.target.value })}
-                        placeholder="Describe the purpose of your travel..."
-                        className="w-full p-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
-                      />
-                    </div>
+                    <PurposeOfTravelField
+                      value={createForm.purpose}
+                      onChange={(purpose) => {
+                        setCreateForm((prev) => ({ ...prev, purpose }));
+                        if (formError) setFormError('');
+                      }}
+                    />
                   </div>
                 </div>
               )}
@@ -1770,73 +1808,79 @@ function EmployeeContent() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Salary Grade
+                        Salary Grade *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.salaryGrade}
-                        onChange={(e) => setCreateForm({ ...createForm, salaryGrade: e.target.value })}
-                        className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        onChange={(e) => updateStep4Field('salaryGrade', e.target.value)}
+                        className={getStep4InputClass('salaryGrade')}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Division/Section/Unit
+                        Division/Section/Unit *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.division}
-                        onChange={(e) => setCreateForm({ ...createForm, division: e.target.value })}
-                        className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        onChange={(e) => updateStep4Field('division', e.target.value)}
+                        className={getStep4InputClass('division')}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Station
+                        Station *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.station}
-                        onChange={(e) => setCreateForm({ ...createForm, station: e.target.value })}
-                        className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        onChange={(e) => updateStep4Field('station', e.target.value)}
+                        className={getStep4InputClass('station')}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Employment Status
+                        Employment Status *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.employmentStatus}
-                        onChange={(e) => setCreateForm({ ...createForm, employmentStatus: e.target.value })}
-                        className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        onChange={(e) => updateStep4Field('employmentStatus', e.target.value)}
+                        className={getStep4InputClass('employmentStatus')}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Office
+                        Office *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.office}
-                        onChange={(e) => setCreateForm({ ...createForm, office: e.target.value })}
-                        className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        onChange={(e) => updateStep4Field('office', e.target.value)}
+                        className={getStep4InputClass('office')}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Signatory Station
+                        Signatory Station *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.signatoryStation}
-                        onChange={(e) => setCreateForm({ ...createForm, signatoryStation: e.target.value })}
-                        className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        onChange={(e) => updateStep4Field('signatoryStation', e.target.value)}
+                        className={getStep4InputClass('signatoryStation')}
                       />
                     </div>
                   </div>
@@ -1845,65 +1889,70 @@ function EmployeeContent() {
                   <div className="space-y-4 pt-2">
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Per Diems/Expense Allowed
+                        Per Diems/Expense Allowed *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.perDiems}
-                        onChange={(e) => setCreateForm({ ...createForm, perDiems: e.target.value })}
+                        onChange={(e) => updateStep4Field('perDiems', e.target.value)}
                         placeholder="Enter per diems information..."
-                        className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        className={getStep4InputClass('perDiems')}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Appropriations to which travel should be charged
+                        Appropriations to which travel should be charged *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.appropriations}
-                        onChange={(e) => setCreateForm({ ...createForm, appropriations: e.target.value })}
+                        onChange={(e) => updateStep4Field('appropriations', e.target.value)}
                         placeholder="Enter appropriations Information..."
-                        className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        className={getStep4InputClass('appropriations')}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Remarks or Special Instructions (Optional)
+                        Remarks or Special Instructions *
                       </label>
                       <textarea
                         rows={3}
+                        required
                         value={createForm.remarks}
-                        onChange={(e) => setCreateForm({ ...createForm, remarks: e.target.value })}
+                        onChange={(e) => updateStep4Field('remarks', e.target.value)}
                         placeholder="Enter any remarks or special instructions..."
-                        className="w-full p-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        className={getStep4InputClass('remarks', true)}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Certification (Optional)
+                        Certification *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.certification}
-                        onChange={(e) => setCreateForm({ ...createForm, certification: e.target.value })}
+                        onChange={(e) => updateStep4Field('certification', e.target.value)}
                         placeholder="Enter certification details..."
-                        className="w-full md:max-w-xl h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        className={`md:max-w-xl ${getStep4InputClass('certification')}`}
                       />
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                        Contact Number
+                        Contact Number *
                       </label>
                       <input
                         type="text"
+                        required
                         value={createForm.contactNumber}
-                        onChange={(e) => setCreateForm({ ...createForm, contactNumber: e.target.value })}
-                        className="w-full sm:max-w-sm h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        onChange={(e) => updateStep4Field('contactNumber', e.target.value)}
+                        className={`sm:max-w-sm ${getStep4InputClass('contactNumber')}`}
                       />
                     </div>
                   </div>
@@ -1911,7 +1960,7 @@ function EmployeeContent() {
                   {/* Supporting Documents Drag & Drop Upload Container */}
                   <div className="pt-2">
                     <label className="block text-[11px] font-semibold text-[#86868B] uppercase tracking-wider mb-1.5">
-                      Supporting Documents * (e.g., Invitation Letter, Memorandum, Program of Activities)
+                      Supporting Documents
                     </label>
                     <SupportingDocumentsUpload
                       attachments={createForm.attachments}
@@ -2231,73 +2280,89 @@ function EmployeeContent() {
               )}
 
               {/* Stepper Action Footer */}
-              <div className="pt-5 border-t border-[#E5E5E7] flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWizardStep(1);
-                    setFormError('');
-                    if (sessionUser?.role === 'ACCOUNT_MANAGER') {
-                      router.push('/account-manager?tab=dashboard');
-                    } else {
-                      router.push('/employee?tab=dashboard');
-                    }
-                  }}
-                  className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors text-[#86868B] hover:text-[#1D1D1F] hover:bg-[#F2F2F7] cursor-pointer"
-                >
-                  Cancel
-                </button>
+              <div className="pt-5 border-t border-[#E5E5E7] space-y-3">
+                {formError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 px-3 py-2 bg-red-50 border border-red-200 text-red-700 text-[12px] rounded-[6px] font-medium"
+                  >
+                    <svg className="w-4 h-4 text-red-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    <span>{formError}</span>
+                  </div>
+                )}
 
-                <div className="flex items-center gap-2.5">
-                  {wizardStep > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormError('');
-                        setWizardStep((prev) => Math.max(prev - 1, 1));
-                      }}
-                      className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-white border border-[#E5E5E7] text-[#1D1D1F] hover:bg-[#F2F2F7] cursor-pointer"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                      </svg>
-                      <span>Previous</span>
-                    </button>
-                  )}
-
-                  {/* Save Draft Button */}
+                <div className="flex items-center justify-between">
                   <button
                     type="button"
-                    onClick={handleSaveDraft}
-                    className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-white border border-[#1B4332] text-[#1B4332] hover:bg-[#F2F2F7] cursor-pointer"
+                    onClick={() => {
+                      setWizardStep(1);
+                      setFormError('');
+                      setStep4MissingFields([]);
+                      if (sessionUser?.role === 'ACCOUNT_MANAGER') {
+                        router.push('/account-manager?tab=dashboard');
+                      } else {
+                        router.push('/employee?tab=dashboard');
+                      }
+                    }}
+                    className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors text-[#86868B] hover:text-[#1D1D1F] hover:bg-[#F2F2F7] cursor-pointer"
                   >
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
-                    </svg>
-                    <span>Save Draft</span>
+                    Cancel
                   </button>
 
-                  {wizardStep < 5 ? (
+                  <div className="flex items-center gap-2.5">
+                    {wizardStep > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormError('');
+                          setStep4MissingFields([]);
+                          setWizardStep((prev) => Math.max(prev - 1, 1));
+                        }}
+                        className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-white border border-[#E5E5E7] text-[#1D1D1F] hover:bg-[#F2F2F7] cursor-pointer"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                        </svg>
+                        <span>Previous</span>
+                      </button>
+                    )}
+
+                    {/* Save Draft Button */}
                     <button
                       type="button"
-                      onClick={handleWizardNext}
-                      className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-[#1B4332] hover:bg-[#143225] text-white cursor-pointer"
+                      onClick={handleSaveDraft}
+                      className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-white border border-[#1B4332] text-[#1B4332] hover:bg-[#F2F2F7] cursor-pointer"
                     >
-                      <span>Next</span>
                       <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4" />
                       </svg>
+                      <span>Save Draft</span>
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isSubmitting}
-                      onClick={handleCreateSubmit}
-                      className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-[#1B4332] hover:bg-[#143225] text-white disabled:opacity-50 cursor-pointer"
-                    >
-                      {isSubmitting ? 'Submitting...' : 'Submit for Approval'}
-                    </button>
-                  )}
+
+                    {wizardStep < 5 ? (
+                      <button
+                        type="button"
+                        onClick={handleWizardNext}
+                        className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-[#1B4332] hover:bg-[#143225] text-white cursor-pointer"
+                      >
+                        <span>Next</span>
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                        </svg>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={handleCreateSubmit}
+                        className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-[#1B4332] hover:bg-[#143225] text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        {isSubmitting ? 'Submitting...' : 'Submit for Approval'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

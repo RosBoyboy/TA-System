@@ -7,6 +7,8 @@ import { formatNominatimAddress } from '@/utils/address';
 import SignaturePad from '@/components/signature/SignaturePad';
 import SupportingDocumentsUpload from '@/components/travel-order/SupportingDocumentsUpload';
 import TravelOrderModal from '@/components/travel-order/TravelOrderModal';
+import { PurposeOfTravelField } from '@/components/travel-order/PurposeOfTravelField';
+import { validateStep4AdditionalInfo, type Step4FieldKey } from '@/lib/constants/travel-order';
 import { AttachmentDTO, TARequestDTO } from '@/types';
 import { formatFullDateTimeDisplay, formatDateRangeShort } from '@/lib/date';
 
@@ -347,6 +349,7 @@ function AccountManagerContent() {
   const [taSubTab, setTaSubTab] = useState<'create' | 'list'>('create');
   const [wizardStep, setWizardStep] = useState(1);
   const [formError, setFormError] = useState('');
+  const [step4MissingFields, setStep4MissingFields] = useState<Step4FieldKey[]>([]);
 
   // My Requests & Travel Schedule Tab States
   const [selectedTaRequest, setSelectedTaRequest] = useState<TARequestDTO | null>(null);
@@ -974,15 +977,121 @@ function AccountManagerContent() {
     }
   };
 
+  const handleStep4FieldChange = (field: Step4FieldKey, value: string) => {
+    setCreateForm((prev) => ({ ...prev, [field]: value }));
+    if (step4MissingFields.includes(field)) {
+      setStep4MissingFields((prev) => prev.filter((key) => key !== field));
+    }
+    if (formError) setFormError('');
+  };
+
+  const getStep4InputBorderClass = (field: Step4FieldKey) =>
+    step4MissingFields.includes(field)
+      ? 'border-red-400 focus:ring-red-500/20 focus:border-red-500'
+      : 'border-[#E5E5E7] focus:ring-[#1B4332]/20 focus:border-[#1B4332]';
+
+  // Validate current wizard step before advancing
+  const handleWizardNext = () => {
+    setFormError('');
+
+    if (wizardStep === 1) {
+      if (!createForm.departureDate || !createForm.returnDate) {
+        setFormError('Please select both Departure Date and Return Date before proceeding.');
+        return;
+      }
+      if (new Date(createForm.departureDate) > new Date(createForm.returnDate)) {
+        setFormError('Departure Date must be on or before Return Date.');
+        return;
+      }
+    }
+
+    if (wizardStep === 2) {
+      if (!createForm.employeeName.trim()) {
+        setFormError('Please select an employee name before proceeding.');
+        return;
+      }
+    }
+
+    if (wizardStep === 3) {
+      if (!createForm.destination.trim()) {
+        setFormError('Please enter a travel destination.');
+        return;
+      }
+      if (!createForm.purpose.trim()) {
+        setFormError('Please select a purpose of travel or specify your purpose under Others.');
+        return;
+      }
+    }
+
+    if (wizardStep === 4) {
+      const validation = validateStep4AdditionalInfo(createForm);
+      if (!validation.isValid) {
+        setStep4MissingFields(validation.missingKeys);
+        setFormError(validation.errorMessage);
+        showToast('Please fill out all required fields in Additional Information before proceeding.', 'error');
+        return;
+      }
+      setStep4MissingFields([]);
+    }
+
+    setWizardStep((prev) => Math.min(prev + 1, 5));
+  };
+
   // Handle Submit TA Request (5-step wizard submit)
   const handleCreateTaSubmit = async () => {
-    if (!createForm.purpose.trim() || !createForm.destination.trim()) {
-      showToast('Please provide travel purpose and destination.', 'error');
+    setFormError('');
+
+    if (!createForm.departureDate || !createForm.returnDate) {
+      const msg = 'Please select both Departure Date and Return Date before proceeding.';
+      setFormError(msg);
+      showToast(msg, 'error');
+      setWizardStep(1);
       return;
     }
 
+    if (new Date(createForm.departureDate) > new Date(createForm.returnDate)) {
+      const msg = 'Departure Date must be on or before Return Date.';
+      setFormError(msg);
+      showToast(msg, 'error');
+      setWizardStep(1);
+      return;
+    }
+
+    if (!createForm.employeeName.trim()) {
+      const msg = 'Please select an employee name before proceeding.';
+      setFormError(msg);
+      showToast(msg, 'error');
+      setWizardStep(2);
+      return;
+    }
+
+    if (!createForm.destination.trim()) {
+      const msg = 'Please enter a travel destination.';
+      setFormError(msg);
+      showToast(msg, 'error');
+      setWizardStep(3);
+      return;
+    }
+
+    if (!createForm.purpose.trim()) {
+      const msg = 'Please select a purpose of travel or specify your purpose under Others.';
+      setFormError(msg);
+      showToast(msg, 'error');
+      setWizardStep(3);
+      return;
+    }
+
+    const step4Validation = validateStep4AdditionalInfo(createForm);
+    if (!step4Validation.isValid) {
+      setStep4MissingFields(step4Validation.missingKeys);
+      setFormError(step4Validation.errorMessage);
+      showToast('Please fill out all required fields in Additional Information before proceeding.', 'error');
+      setWizardStep(4);
+      return;
+    }
+
+    setStep4MissingFields([]);
     setTaSubmitting(true);
-    setFormError('');
 
     try {
       const res = await fetch('/api/ta-requests', {
@@ -1010,6 +1119,7 @@ function AccountManagerContent() {
 
       showToast(`Travel Order request ${data.data.trackingNumber} submitted successfully!`, 'success');
       setWizardStep(1);
+      setStep4MissingFields([]);
       setCreateForm(getInitialCreateForm());
       setTaSubTab('list');
       await fetchMyTaRequests();
@@ -2484,19 +2594,14 @@ function AccountManagerContent() {
                         />
                       </div>
 
-                      <div>
-                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">
-                          Purpose of Travel *
-                        </label>
-                        <textarea
-                          rows={4}
-                          required
-                          value={createForm.purpose}
-                          onChange={(e) => setCreateForm({ ...createForm, purpose: e.target.value })}
-                          placeholder="Describe the purpose of your travel..."
-                          className="w-full p-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
-                        />
-                      </div>
+                      <PurposeOfTravelField
+                        value={createForm.purpose}
+                        onChange={(purpose) => {
+                          setCreateForm((prev) => ({ ...prev, purpose }));
+                          if (formError) setFormError('');
+                        }}
+                        labelClassName="block text-[12px] font-medium text-[#1D1D1F] mb-1.5"
+                      />
                     </div>
                   </div>
                 )}
@@ -2508,57 +2613,63 @@ function AccountManagerContent() {
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div>
-                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Salary Grade</label>
+                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Salary Grade *</label>
                         <input
                           type="text"
+                          required
                           value={createForm.salaryGrade}
-                          onChange={(e) => setCreateForm({ ...createForm, salaryGrade: e.target.value })}
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          onChange={(e) => handleStep4FieldChange('salaryGrade', e.target.value)}
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('salaryGrade')}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Division/Section/Unit</label>
+                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Division/Section/Unit *</label>
                         <input
                           type="text"
+                          required
                           value={createForm.division}
-                          onChange={(e) => setCreateForm({ ...createForm, division: e.target.value })}
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          onChange={(e) => handleStep4FieldChange('division', e.target.value)}
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('division')}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Station</label>
+                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Station *</label>
                         <input
                           type="text"
+                          required
                           value={createForm.station}
-                          onChange={(e) => setCreateForm({ ...createForm, station: e.target.value })}
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          onChange={(e) => handleStep4FieldChange('station', e.target.value)}
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('station')}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Employment Status</label>
+                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Employment Status *</label>
                         <input
                           type="text"
+                          required
                           value={createForm.employmentStatus}
-                          onChange={(e) => setCreateForm({ ...createForm, employmentStatus: e.target.value })}
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          onChange={(e) => handleStep4FieldChange('employmentStatus', e.target.value)}
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('employmentStatus')}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Office</label>
+                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Office *</label>
                         <input
                           type="text"
+                          required
                           value={createForm.office}
-                          onChange={(e) => setCreateForm({ ...createForm, office: e.target.value })}
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          onChange={(e) => handleStep4FieldChange('office', e.target.value)}
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('office')}`}
                         />
                       </div>
                       <div>
-                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Signatory Station</label>
+                        <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">Signatory Station *</label>
                         <input
                           type="text"
+                          required
                           value={createForm.signatoryStation}
-                          onChange={(e) => setCreateForm({ ...createForm, signatoryStation: e.target.value })}
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          onChange={(e) => handleStep4FieldChange('signatoryStation', e.target.value)}
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('signatoryStation')}`}
                         />
                       </div>
                     </div>
@@ -2566,72 +2677,77 @@ function AccountManagerContent() {
                     <div className="space-y-4 pt-2">
                       <div>
                         <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">
-                          Per Diems/Expense Allowed
+                          Per Diems/Expense Allowed *
                         </label>
                         <input
                           type="text"
+                          required
                           value={createForm.perDiems}
-                          onChange={(e) => setCreateForm({ ...createForm, perDiems: e.target.value })}
+                          onChange={(e) => handleStep4FieldChange('perDiems', e.target.value)}
                           placeholder="Enter per diems information..."
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('perDiems')}`}
                         />
                       </div>
 
                       <div>
                         <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">
-                          Appropriations to which travel should be charged
+                          Appropriations to which travel should be charged *
                         </label>
                         <input
                           type="text"
+                          required
                           value={createForm.appropriations}
-                          onChange={(e) => setCreateForm({ ...createForm, appropriations: e.target.value })}
+                          onChange={(e) => handleStep4FieldChange('appropriations', e.target.value)}
                           placeholder="Enter appropriations Information..."
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('appropriations')}`}
                         />
                       </div>
 
                       <div>
                         <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">
-                          Remarks or Special Instructions
+                          Remarks or Special Instructions *
                         </label>
                         <textarea
                           rows={3}
+                          required
                           value={createForm.remarks}
-                          onChange={(e) => setCreateForm({ ...createForm, remarks: e.target.value })}
+                          onChange={(e) => handleStep4FieldChange('remarks', e.target.value)}
                           placeholder="Enter any remarks or special instructions..."
-                          className="w-full p-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          className={`w-full p-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('remarks')}`}
                         />
                       </div>
 
                       <div>
                         <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">
-                          Certification
+                          Certification *
                         </label>
                         <input
                           type="text"
+                          required
                           value={createForm.certification}
-                          onChange={(e) => setCreateForm({ ...createForm, certification: e.target.value })}
+                          onChange={(e) => handleStep4FieldChange('certification', e.target.value)}
                           placeholder="Enter certification details..."
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('certification')}`}
                         />
                       </div>
 
                       <div>
                         <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">
-                          Contact Number
+                          Contact Number *
                         </label>
                         <input
                           type="text"
+                          required
                           value={createForm.contactNumber}
-                          onChange={(e) => setCreateForm({ ...createForm, contactNumber: e.target.value })}
+                          onChange={(e) => handleStep4FieldChange('contactNumber', e.target.value)}
                           placeholder="Enter contact number..."
-                          className="w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                          className={`w-full h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border rounded-[6px] focus:outline-none focus:ring-2 ${getStep4InputBorderClass('contactNumber')}`}
                         />
                       </div>
 
                       <div className="pt-2">
                         <label className="block text-[12px] font-medium text-[#1D1D1F] mb-1.5">
-                          Supporting Documents * (e.g., Invitation Letter, Memorandum, Program of Activities)
+                          Supporting Documents
                         </label>
                         <SupportingDocumentsUpload
                           attachments={createForm.attachments}
@@ -2702,7 +2818,11 @@ function AccountManagerContent() {
                     {wizardStep > 1 && (
                       <button
                         type="button"
-                        onClick={() => setWizardStep((prev) => Math.max(prev - 1, 1))}
+                        onClick={() => {
+                          setFormError('');
+                          setStep4MissingFields([]);
+                          setWizardStep((prev) => Math.max(prev - 1, 1));
+                        }}
                         className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors border border-[#E5E5E7] bg-white text-[#1D1D1F] hover:bg-[#F2F2F7] cursor-pointer"
                       >
                         ‹ Previous
@@ -2712,7 +2832,7 @@ function AccountManagerContent() {
                     {wizardStep < 5 ? (
                       <button
                         type="button"
-                        onClick={() => setWizardStep((prev) => Math.min(prev + 1, 5))}
+                        onClick={handleWizardNext}
                         className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-[#1B4332] hover:bg-[#143225] text-white cursor-pointer"
                       >
                         Next ›
