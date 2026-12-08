@@ -2,15 +2,25 @@
 
 import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
+import { useSession } from 'next-auth/react';
 import DynamicMapPicker from '@/components/map/DynamicMapPicker';
 import { formatNominatimAddress } from '@/utils/address';
+import { exportApprovalHistoryToCSV, printApprovalHistoryReport } from '@/utils/export';
 import SignaturePad from '@/components/signature/SignaturePad';
 import SupportingDocumentsUpload from '@/components/travel-order/SupportingDocumentsUpload';
 import TravelOrderModal from '@/components/travel-order/TravelOrderModal';
 import { PurposeOfTravelField } from '@/components/travel-order/PurposeOfTravelField';
 import { validateStep4AdditionalInfo, type Step4FieldKey } from '@/lib/constants/travel-order';
 import { AttachmentDTO, TARequestDTO } from '@/types';
-import { formatFullDateTimeDisplay, formatDateRangeShort } from '@/lib/date';
+import {
+  formatFullDateTimeDisplay,
+  formatDateRangeShort,
+  toCalendarDateString,
+  isDateWithinRange,
+  getWeekDateRange,
+  isTravelOverlappingPeriod,
+  parseUtcDate,
+} from '@/lib/date';
 
 interface UserRecord {
   id: string;
@@ -352,11 +362,22 @@ function AccountManagerContent() {
   const [step4MissingFields, setStep4MissingFields] = useState<Step4FieldKey[]>([]);
 
   // My Requests & Travel Schedule Tab States
+  const { data: session } = useSession();
+  const sessionUser = session?.user as { name?: string | null; position?: string | null } | undefined;
   const [selectedTaRequest, setSelectedTaRequest] = useState<TARequestDTO | null>(null);
   const [travelOrderModalRequest, setTravelOrderModalRequest] = useState<TARequestDTO | null>(null);
   const [scheduleCalendarDate, setScheduleCalendarDate] = useState(() => new Date());
   const [taSearchQuery, setTaSearchQuery] = useState('');
   const [taStatusFilter, setTaStatusFilter] = useState('ALL');
+  const [taReportPeriod, setTaReportPeriod] = useState<'ALL' | 'WEEKLY' | 'MONTHLY'>('ALL');
+  const [taReportDateBasis, setTaReportDateBasis] = useState<'TRAVEL' | 'FILED'>('TRAVEL');
+  const [taSelectedWeekRef, setTaSelectedWeekRef] = useState<string>(
+    () => toCalendarDateString(new Date()) || ''
+  );
+  const [taSelectedMonth, setTaSelectedMonth] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
 
   // Resubmit / Date Revision Modal State
   const [resubmitModalRequest, setResubmitModalRequest] = useState<TARequestDTO | null>(null);
@@ -2907,7 +2928,55 @@ function AccountManagerContent() {
 
       {/* TAB 7: MY REQUESTS / MY TRAVEL AUTHORITIES */}
       {activeTab === 'requests' && (() => {
-        const filteredTa = myTaRequests.filter((r) => {
+        const weekRange = getWeekDateRange(taSelectedWeekRef);
+
+        let periodStart: string | null = null;
+        let periodEnd: string | null = null;
+        let periodLabel = 'All Recorded Travel Orders';
+
+        if (taReportPeriod === 'WEEKLY') {
+          periodStart = weekRange.startDate;
+          periodEnd = weekRange.endDate;
+          periodLabel = `Weekly (${weekRange.label})`;
+        } else if (taReportPeriod === 'MONTHLY' && /^\d{4}-\d{2}$/.test(taSelectedMonth)) {
+          const [yStr, mStr] = taSelectedMonth.split('-');
+          const yearNum = parseInt(yStr, 10);
+          const monthNum = parseInt(mStr, 10);
+          const lastDay = new Date(yearNum, monthNum, 0).getDate();
+          periodStart = `${yStr}-${mStr}-01`;
+          periodEnd = `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}`;
+          const monthDisplay = new Date(yearNum, monthNum - 1, 1).toLocaleDateString('en-US', {
+            month: 'long',
+            year: 'numeric',
+          });
+          periodLabel = `Monthly (${monthDisplay})`;
+        }
+
+        const handleShiftWeek = (deltaDays: number) => {
+          const base = parseUtcDate(taSelectedWeekRef) || new Date();
+          base.setDate(base.getDate() + deltaDays);
+          setTaSelectedWeekRef(toCalendarDateString(base) || '');
+        };
+
+        const handleShiftMonth = (deltaMonths: number) => {
+          const [yStr, mStr] = /^\d{4}-\d{2}$/.test(taSelectedMonth)
+            ? taSelectedMonth.split('-')
+            : [String(new Date().getFullYear()), String(new Date().getMonth() + 1).padStart(2, '0')];
+          const nextDate = new Date(parseInt(yStr, 10), parseInt(mStr, 10) - 1 + deltaMonths, 1);
+          setTaSelectedMonth(
+            `${nextDate.getFullYear()}-${String(nextDate.getMonth() + 1).padStart(2, '0')}`
+          );
+        };
+
+        const periodTaRequests = myTaRequests.filter((r) => {
+          if (!periodStart || !periodEnd) return true;
+          if (taReportDateBasis === 'FILED') {
+            return isDateWithinRange(r.createdAt, periodStart, periodEnd);
+          }
+          return isTravelOverlappingPeriod(r.startDate, r.endDate, periodStart, periodEnd);
+        });
+
+        const filteredTa = periodTaRequests.filter((r) => {
           const matchesSearch =
             r.trackingNumber.toLowerCase().includes(taSearchQuery.toLowerCase()) ||
             r.destination.toLowerCase().includes(taSearchQuery.toLowerCase()) ||
@@ -2917,10 +2986,52 @@ function AccountManagerContent() {
           return matchesSearch && matchesStatus;
         });
 
-        const totalReq = myTaRequests.length;
-        const appReq = myTaRequests.filter((r) => r.status === 'APPROVED').length;
-        const pendReq = myTaRequests.filter((r) => r.status && r.status.startsWith('PENDING')).length;
-        const retReq = myTaRequests.filter((r) => r.status && r.status.startsWith('REJECTED')).length;
+        const totalReq = periodTaRequests.length;
+        const appReq = periodTaRequests.filter((r) => r.status === 'APPROVED').length;
+        const pendReq = periodTaRequests.filter((r) => r.status && r.status.startsWith('PENDING')).length;
+        const retReq = periodTaRequests.filter((r) => r.status && r.status.startsWith('REJECTED')).length;
+
+        const handlePrintMyReport = () => {
+          if (filteredTa.length === 0) {
+            showToast('No travel orders found for the selected report filter.', 'error');
+            return;
+          }
+          const reportTitle =
+            taReportPeriod === 'WEEKLY'
+              ? 'Weekly Travel Order Report'
+              : taReportPeriod === 'MONTHLY'
+                ? 'Monthly Travel Order Report'
+                : 'Travel Order Summary Report';
+          const basisNote =
+            taReportPeriod === 'ALL'
+              ? periodLabel
+              : `${periodLabel} • By ${taReportDateBasis === 'FILED' ? 'Filed Date' : 'Travel Dates'}`;
+
+          printApprovalHistoryReport({
+            requests: filteredTa,
+            userRole: 'ACCOUNT_MANAGER',
+            userName: sessionUser?.name || myTaRequests[0]?.createdBy?.name || 'Account Manager',
+            userPosition: sessionUser?.position || 'Account Manager',
+            statusFilter: taStatusFilter !== 'ALL' ? taStatusFilter : undefined,
+            searchQuery: taSearchQuery || undefined,
+            dateRangeLabel: basisNote,
+            reportTitle,
+          });
+        };
+
+        const handleExportMyCSV = () => {
+          if (filteredTa.length === 0) {
+            showToast('No travel orders found to export for the selected period.', 'error');
+            return;
+          }
+          const periodSlug =
+            taReportPeriod === 'WEEKLY'
+              ? `Weekly_${weekRange.startDate}_to_${weekRange.endDate}`
+              : taReportPeriod === 'MONTHLY'
+                ? `Monthly_${taSelectedMonth}`
+                : `All_${toCalendarDateString(new Date()) || 'Report'}`;
+          exportApprovalHistoryToCSV(filteredTa, 'ACCOUNT_MANAGER', `TOPS_My_TO_Report_${periodSlug}.csv`);
+        };
 
         return (
           <div className="w-full max-w-[1600px] mx-auto space-y-5 animate-fade-in pb-10 flex flex-col">
@@ -2929,7 +3040,13 @@ function AccountManagerContent() {
               {/* Total Filed */}
               <div className="bg-white p-4 rounded-[8px] border border-[#E5E5E7] border-l-4 border-l-[#0F4C2E] shadow-xs flex items-center justify-between">
                 <div>
-                  <span className="text-[11px] font-semibold text-[#86868B] uppercase tracking-wider block">Total Filed</span>
+                  <span className="text-[11px] font-semibold text-[#86868B] uppercase tracking-wider block">
+                    {taReportPeriod === 'WEEKLY'
+                      ? 'Total Filed (Weekly)'
+                      : taReportPeriod === 'MONTHLY'
+                        ? 'Total Filed (Monthly)'
+                        : 'Total Filed'}
+                  </span>
                   <span className="text-[24px] font-bold tracking-tight text-[#1D1D1F] mt-1 block">{totalReq}</span>
                 </div>
                 <div className="w-9 h-9 rounded-[6px] bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
@@ -2979,50 +3096,229 @@ function AccountManagerContent() {
               </div>
             </div>
 
-            {/* Search, Filter & Action Bar */}
-            <div className="bg-white p-3.5 rounded-[8px] border border-[#E5E5E7] shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3">
-              <div className="relative flex-1 w-full">
-                <input
-                  type="text"
-                  placeholder="Search by reference, destination, or purpose..."
-                  value={taSearchQuery}
-                  onChange={(e) => setTaSearchQuery(e.target.value)}
-                  className="w-full h-8 pl-8 pr-3 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
-                />
-                <svg className="w-4 h-4 text-[#86868B] absolute left-2.5 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                </svg>
-              </div>
-
-              <div className="flex items-center gap-2.5 w-full sm:w-auto">
-                <select
-                  value={taStatusFilter}
-                  onChange={(e) => setTaStatusFilter(e.target.value)}
-                  className="h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332] w-full sm:w-auto cursor-pointer"
-                >
-                  <option value="ALL">All Statuses</option>
-                  <option value="APPROVED">Approved</option>
-                  <option value="PENDING_SECTION_CHIEF">Pending Section Chief</option>
-                  <option value="PENDING_DIVISION_CHIEF">Pending Division Chief</option>
-                  <option value="PENDING_HEAD_PENRO">Pending Head of PENRO</option>
-                  <option value="REJECTED_MANUAL">Returned (Needs Revision)</option>
-                  <option value="DRAFT">Draft</option>
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTaSubTab('create');
-                    router.push('/account-manager?tab=create-travel');
-                  }}
-                  className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-[#1B4332] hover:bg-[#143225] text-white shrink-0 cursor-pointer"
-                >
-                  <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+            {/* Search, Filter & Report Action Bar */}
+            <div className="bg-white p-3.5 rounded-[8px] border border-[#E5E5E7] shadow-xs space-y-3">
+              <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-[200px]">
+                  <input
+                    type="text"
+                    placeholder="Search by reference, destination, or purpose..."
+                    value={taSearchQuery}
+                    onChange={(e) => setTaSearchQuery(e.target.value)}
+                    className="w-full h-8 pl-8 pr-3 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                  />
+                  <svg className="w-4 h-4 text-[#86868B] absolute left-2.5 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                   </svg>
-                  <span>Create TA</span>
-                </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Report Period Selector: All | Weekly | Monthly */}
+                  <div
+                    role="group"
+                    aria-label="Report period filter"
+                    className="inline-flex items-center p-0.5 bg-[#F5F5F7] border border-[#E5E5E7] rounded-[6px] h-8"
+                  >
+                    {(
+                      [
+                        { key: 'ALL', label: 'All Time' },
+                        { key: 'WEEKLY', label: 'Weekly' },
+                        { key: 'MONTHLY', label: 'Monthly' },
+                      ] as const
+                    ).map((opt) => {
+                      const isActive = taReportPeriod === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setTaReportPeriod(opt.key)}
+                          className={`h-7 px-2.5 text-[12px] font-medium rounded-[5px] transition-colors cursor-pointer whitespace-nowrap ${
+                            isActive
+                              ? 'bg-[#1B4332] text-white shadow-2xs'
+                              : 'text-[#86868B] hover:text-[#1D1D1F]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <select
+                    value={taStatusFilter}
+                    onChange={(e) => setTaStatusFilter(e.target.value)}
+                    className="h-8 px-2.5 text-[13px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332] cursor-pointer"
+                  >
+                    <option value="ALL">All Statuses</option>
+                    <option value="APPROVED">Approved</option>
+                    <option value="PENDING_SECTION_CHIEF">Pending Section Chief</option>
+                    <option value="PENDING_DIVISION_CHIEF">Pending Division Chief</option>
+                    <option value="PENDING_HEAD_PENRO">Pending Head of PENRO</option>
+                    <option value="REJECTED_MANUAL">Returned (Needs Revision)</option>
+                    <option value="DRAFT">Draft</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={handlePrintMyReport}
+                    disabled={filteredTa.length === 0}
+                    title="Print or save filtered Travel Orders as PDF report"
+                    className="h-8 px-2.5 text-[12px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-white border border-[#E5E5E7] hover:bg-[#F2F2F7] text-[#1D1D1F] disabled:opacity-45 disabled:cursor-not-allowed shrink-0 cursor-pointer"
+                  >
+                    <svg className="w-3.5 h-3.5 text-[#1B4332] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                    </svg>
+                    <span>Print Report</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportMyCSV}
+                    disabled={filteredTa.length === 0}
+                    title="Export filtered Travel Orders to CSV / Excel"
+                    className="h-8 px-2.5 text-[12px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-white border border-[#E5E5E7] hover:bg-[#F2F2F7] text-[#1D1D1F] disabled:opacity-45 disabled:cursor-not-allowed shrink-0 cursor-pointer"
+                  >
+                    <svg className="w-3.5 h-3.5 text-[#1B4332] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                    <span>Export CSV</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTaSubTab('create');
+                      router.push('/account-manager?tab=create-travel');
+                    }}
+                    className="h-8 px-[14px] text-[13px] font-medium rounded-[6px] inline-flex items-center justify-center gap-1.5 transition-colors bg-[#1B4332] hover:bg-[#143225] text-white shrink-0 cursor-pointer"
+                  >
+                    <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                    </svg>
+                    <span>Create TA</span>
+                  </button>
+                </div>
               </div>
+
+              {/* Weekly / Monthly Report Period Navigator */}
+              {taReportPeriod !== 'ALL' && (
+                <div className="pt-3 border-t border-[#E5E5E7] flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] bg-emerald-50 border border-emerald-200/80 text-[11px] font-semibold text-[#0F4C2E] uppercase tracking-wider">
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                      </svg>
+                      {taReportPeriod === 'WEEKLY' ? 'Weekly Report' : 'Monthly Report'}
+                    </span>
+
+                    {taReportPeriod === 'WEEKLY' ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleShiftWeek(-7)}
+                          className="h-7 px-2 text-[12px] font-medium rounded-[5px] border border-[#E5E5E7] bg-white hover:bg-[#F2F2F7] text-[#1D1D1F] cursor-pointer"
+                          title="Previous Week"
+                        >
+                          ‹ Prev
+                        </button>
+                        <span className="h-7 px-2.5 inline-flex items-center rounded-[5px] bg-[#F5F5F7] border border-[#E5E5E7] text-[12px] font-semibold text-[#1D1D1F]">
+                          {weekRange.label}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleShiftWeek(7)}
+                          className="h-7 px-2 text-[12px] font-medium rounded-[5px] border border-[#E5E5E7] bg-white hover:bg-[#F2F2F7] text-[#1D1D1F] cursor-pointer"
+                          title="Next Week"
+                        >
+                          Next ›
+                        </button>
+                        <input
+                          type="date"
+                          aria-label="Select week reference date"
+                          value={taSelectedWeekRef}
+                          onChange={(e) => {
+                            if (e.target.value) setTaSelectedWeekRef(e.target.value);
+                          }}
+                          className="h-7 px-2 text-[12px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[5px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setTaSelectedWeekRef(toCalendarDateString(new Date()) || '')}
+                          className="h-7 px-2.5 text-[12px] font-medium rounded-[5px] border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 text-[#0F4C2E] cursor-pointer"
+                        >
+                          This Week
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleShiftMonth(-1)}
+                          className="h-7 px-2 text-[12px] font-medium rounded-[5px] border border-[#E5E5E7] bg-white hover:bg-[#F2F2F7] text-[#1D1D1F] cursor-pointer"
+                          title="Previous Month"
+                        >
+                          ‹ Prev
+                        </button>
+                        <input
+                          type="month"
+                          aria-label="Select report month"
+                          value={taSelectedMonth}
+                          onChange={(e) => {
+                            if (e.target.value) setTaSelectedMonth(e.target.value);
+                          }}
+                          className="h-7 px-2.5 text-[12px] font-medium text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[5px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleShiftMonth(1)}
+                          className="h-7 px-2 text-[12px] font-medium rounded-[5px] border border-[#E5E5E7] bg-white hover:bg-[#F2F2F7] text-[#1D1D1F] cursor-pointer"
+                          title="Next Month"
+                        >
+                          Next ›
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const now = new Date();
+                            setTaSelectedMonth(
+                              `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+                            );
+                          }}
+                          className="h-7 px-2.5 text-[12px] font-medium rounded-[5px] border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 text-[#0F4C2E] cursor-pointer"
+                        >
+                          This Month
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] font-semibold text-[#86868B] uppercase tracking-wider">
+                      Filter By
+                    </label>
+                    <select
+                      value={taReportDateBasis}
+                      onChange={(e) => setTaReportDateBasis(e.target.value as 'TRAVEL' | 'FILED')}
+                      className="h-7 px-2 text-[12px] text-[#1D1D1F] bg-white border border-[#E5E5E7] rounded-[5px] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20 focus:border-[#1B4332] cursor-pointer"
+                    >
+                      <option value="TRAVEL">Travel Dates</option>
+                      <option value="FILED">Filed Date</option>
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTaReportPeriod('ALL');
+                        setTaStatusFilter('ALL');
+                        setTaSearchQuery('');
+                      }}
+                      className="h-7 px-2 text-[12px] font-medium text-[#86868B] hover:text-[#1D1D1F] hover:bg-[#F2F2F7] rounded-[5px] cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Table Container Card */}
@@ -3127,8 +3423,16 @@ function AccountManagerContent() {
 
               {/* Table Footer & Information Bar */}
               <div className="px-4 py-2.5 bg-[#F5F5F7] border-t border-[#E5E5E7] flex flex-col sm:flex-row items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-[12px] text-[#86868B]">
-                  <span>Showing <strong className="text-[#1D1D1F] font-semibold">{filteredTa.length}</strong> of <strong className="text-[#1D1D1F] font-semibold">{myTaRequests.length}</strong> Travel Authority records</span>
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#86868B]">
+                  <span>
+                    Showing <strong className="text-[#1D1D1F] font-semibold">{filteredTa.length}</strong> of{' '}
+                    <strong className="text-[#1D1D1F] font-semibold">{myTaRequests.length}</strong> Travel Authority records
+                  </span>
+                  {taReportPeriod !== 'ALL' && (
+                    <span className="px-2 py-0.5 rounded-[4px] bg-emerald-50 border border-emerald-200/80 text-[11px] font-medium text-[#0F4C2E]">
+                      {periodLabel} • {taReportDateBasis === 'FILED' ? 'Filed Date' : 'Travel Dates'}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
